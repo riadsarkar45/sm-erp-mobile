@@ -34,12 +34,6 @@
     "plugins": [
       "expo-router",
       [
-        "@config-plugins/react-native-webrtc",
-        {
-          "microphonePermission": "SM ERP needs microphone access for employee voice calls."
-        }
-      ],
-      [
         "expo-splash-screen",
         {
           "backgroundColor": "#208AEF",

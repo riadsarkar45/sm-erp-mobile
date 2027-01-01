@@ -29,6 +29,8 @@ export default function VoiceCallingScreen() {
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const pendingIceRef = useRef<Map<string, any[]>>(new Map());
   const callIdRef = useRef<string | null>(null);
+  const incomingIdRef = useRef<string | null>(null);
+  const iceServersRef = useRef<any[]>([{ urls: ['stun:stun.l.google.com:19302'] }]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [search, setSearch] = useState('');
@@ -44,8 +46,10 @@ export default function VoiceCallingScreen() {
   const [socketReady, setSocketReady] = useState(false);
   const [addingPeople, setAddingPeople] = useState(false);
   const [callStatus, setCallStatus] = useState('Ready to call');
+  const [hostId, setHostId] = useState<string | null>(null);
 
   const updateCallId = (id: string | null) => { callIdRef.current = id; setCallId(id); };
+  iceServersRef.current = iceServers;
 
   const cleanupMedia = useCallback(() => {
     peersRef.current.forEach((pc) => { try { pc.onicecandidate = null; pc.ontrack = null; pc.close(); } catch {} });
@@ -54,6 +58,8 @@ export default function VoiceCallingScreen() {
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     updateCallId(null);
+    incomingIdRef.current = null;
+    setHostId(null);
     setParticipants([]);
     setIncoming(null);
     setMuted(false);
@@ -83,7 +89,7 @@ export default function VoiceCallingScreen() {
   const createPeer = useCallback((remoteId: string) => {
     const existing = peersRef.current.get(remoteId);
     if (existing) return existing;
-    const pc = new RTCPeerConnection({ iceServers });
+    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
     streamRef.current?.getTracks().forEach((track: MediaStreamTrack) => pc.addTrack(track, streamRef.current!));
     pc.onicecandidate = (event: any) => {
       if (event.candidate) sendSignal(remoteId, { type: 'candidate', candidate: event.candidate.toJSON?.() ?? event.candidate });
@@ -96,7 +102,7 @@ export default function VoiceCallingScreen() {
     pc.ontrack = () => { /* Audio tracks are rendered by the native WebRTC audio session. */ };
     peersRef.current.set(remoteId, pc);
     return pc;
-  }, [iceServers, sendSignal]);
+  }, [sendSignal]);
 
   const createOffer = useCallback(async (remoteId: string) => {
     if (!streamRef.current || peersRef.current.has(remoteId)) return;
@@ -165,11 +171,13 @@ export default function VoiceCallingScreen() {
         socket.emit('voice:call:decline', { callId: data.callId });
         return;
       }
+      incomingIdRef.current = data.callId;
       setIncoming(data);
     });
     socket.on('voice:call:participant-joined', (data: any) => {
       if (data?.callId !== callIdRef.current) return;
       setParticipants(data.participants ?? []);
+      setCallStatus('In call');
       connectToJoinedPeers(data.participants ?? []);
     });
     socket.on('voice:call:participants-updated', (data: any) => {
@@ -184,7 +192,7 @@ export default function VoiceCallingScreen() {
       setParticipants((old) => old.map((p) => String(p.id) === String(data.userId) ? { ...p, status: data.status } : p));
     });
     socket.on('voice:call:ended', (data: any) => {
-      if (data?.callId !== callIdRef.current && data?.callId !== incoming?.callId) return;
+      if (data?.callId !== callIdRef.current && data?.callId !== incomingIdRef.current) return;
       cleanupMedia();
       Alert.alert('Call ended', data?.reason === 'invite-cancelled' ? 'The invitation was cancelled.' : 'The voice call has ended.');
     });
@@ -194,7 +202,7 @@ export default function VoiceCallingScreen() {
       socketRef.current = null;
       cleanupMedia();
     };
-  }, [accessToken, axiosPublic, cleanupMedia, connectToJoinedPeers, handleSignal, incoming?.callId]);
+  }, [accessToken, axiosPublic, cleanupMedia, connectToJoinedPeers, handleSignal]);
 
   useEffect(() => {
     let mounted = true;
@@ -228,6 +236,7 @@ export default function VoiceCallingScreen() {
           cleanupMedia(); Alert.alert('Could not start call', result?.message ?? 'Please try again.'); return;
         }
         updateCallId(result.callId);
+        setHostId(String(result.hostId ?? myId));
         setParticipants(result.participants ?? []);
         setSelected([]);
         setCallStatus('Calling selected employees…');
@@ -248,7 +257,9 @@ export default function VoiceCallingScreen() {
       socketRef.current?.emit('voice:call:accept', { callId: invitation.callId }, (result: any) => {
         if (!result?.success) { cleanupMedia(); Alert.alert('Unable to join', result?.message ?? 'Invitation expired.'); return; }
         updateCallId(invitation.callId);
+        incomingIdRef.current = null;
         setIncoming(null);
+        setHostId(String(result.hostId ?? invitation.host?.id ?? ''));
         setParticipants(result.participants ?? invitation.participants ?? []);
         setCallStatus('Connected');
         setBusy(false);
@@ -263,6 +274,7 @@ export default function VoiceCallingScreen() {
   const declineCall = () => {
     if (!incoming) return;
     socketRef.current?.emit('voice:call:decline', { callId: incoming.callId });
+    incomingIdRef.current = null;
     setIncoming(null);
   };
 
@@ -300,8 +312,7 @@ export default function VoiceCallingScreen() {
     }
   };
 
-  const isHost = participants.some((p) => String(p.id) === myId && p.status === 'joined') &&
-    (participants.find((p) => String(p.id) === myId)?.id != null);
+  const isHost = hostId === myId;
 
   const renderEmployee = ({ item }: { item: Employee }) => {
     const id = String(item.id);
@@ -339,10 +350,10 @@ export default function VoiceCallingScreen() {
             <View style={styles.controls}>
               <TouchableOpacity style={[styles.control, muted && styles.controlActive]} onPress={toggleMute}><Ionicons name={muted ? 'mic-off' : 'mic'} size={22} color={muted ? '#FFFFFF' : '#102B52'} /><Text style={[styles.controlText, muted && styles.controlTextActive]}>{muted ? 'Unmute' : 'Mute'}</Text></TouchableOpacity>
               <TouchableOpacity style={[styles.control, styles.endControl]} onPress={hangUp}><Ionicons name="call" size={22} color="#FFFFFF" /><Text style={styles.endText}>End call</Text></TouchableOpacity>
-              <TouchableOpacity style={styles.control} onPress={() => setAddingPeople((v) => !v)}><Ionicons name="person-add" size={22} color="#102B52" /><Text style={styles.controlText}>Add</Text></TouchableOpacity>
+              {isHost && <TouchableOpacity style={styles.control} onPress={() => setAddingPeople((v) => !v)}><Ionicons name="person-add" size={22} color="#102B52" /><Text style={styles.controlText}>Add</Text></TouchableOpacity>}
             </View>
             <View style={styles.noiseRow}><View style={{ flex: 1 }}><Text style={styles.employeeName}>Background noise reduction</Text><Text style={styles.employeeRole}>Uses native microphone noise suppression</Text></View><Switch value={noiseCancellation} onValueChange={toggleNoiseCancellation} disabled={!noiseSupported} trackColor={{ true: '#2563EB' }} /></View>
-            {addingPeople && <><Text style={styles.sectionTitle}>Invite more employees</Text><Text style={styles.hint}>Up to {MAX_GROUP_SIZE} people including you.</Text><TextInput value={search} onChangeText={setSearch} placeholder="Search employees…" placeholderTextColor="#94A3B8" style={styles.search} /><FlatList data={filteredEmployees} keyExtractor={(item) => String(item.id)} renderItem={renderEmployee} scrollEnabled={false} ListEmptyComponent={<Text style={styles.empty}>No employees found.</Text>} /><TouchableOpacity style={styles.primaryButton} onPress={inviteSelected} disabled={!selected.length}><Text style={styles.primaryText}>Invite {selected.length || ''} selected</Text></TouchableOpacity></>}
+            {addingPeople && isHost && <><Text style={styles.sectionTitle}>Invite more employees</Text><Text style={styles.hint}>Up to {MAX_GROUP_SIZE} people including you.</Text><TextInput value={search} onChangeText={setSearch} placeholder="Search employees…" placeholderTextColor="#94A3B8" style={styles.search} /><FlatList data={filteredEmployees} keyExtractor={(item) => String(item.id)} renderItem={renderEmployee} scrollEnabled={false} ListEmptyComponent={<Text style={styles.empty}>No employees found.</Text>} /><TouchableOpacity style={styles.primaryButton} onPress={inviteSelected} disabled={!selected.length}><Text style={styles.primaryText}>Invite {selected.length || ''} selected</Text></TouchableOpacity></>}
           </View>
         ) : (
           <View style={styles.card}>

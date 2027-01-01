@@ -39,6 +39,7 @@ function RootNavigator() {
             <Stack.Screen name="movement-billing" />
             <Stack.Screen name="mis" />
             <Stack.Screen name="notifications" />
+            <Stack.Screen name="voice" />
             <Stack.Screen name="settings" />
           </Stack.Protected>
 
